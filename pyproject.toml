@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoinstaller"
+version = "1.0.0"
+description = "Linux uygulamalarını (.tar.gz, .AppImage, .zip, .rpm) tek tıkla doğru konumlara kuran GNOME uygulaması"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+autoinstaller = "autoinstaller.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["autoinstaller*"]
