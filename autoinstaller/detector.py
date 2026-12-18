@@ -435,6 +435,14 @@ def _find_desktop_file(content_root: Path) -> Optional[Path]:
                 score = 100 - rel_depth * 15
                 if "uninstall" in fname.lower():
                     score -= 80
+                try:
+                    txt = p.read_text(encoding="utf-8", errors="replace").lower()
+                    if "nodisplay=true" in txt:
+                        score -= 80
+                    if "startupwmclass=" in txt:
+                        score += 15
+                except OSError:
+                    pass
                 if best is None or score > best[0]:
                     best = (score, p)
     return best[1] if best else None
@@ -1023,22 +1031,29 @@ def _pick_deb_content_root(data_root: Path) -> Path:
     usr_lib = data_root / "usr" / "lib"
     has_usr_libs = usr_lib.is_dir() and any(usr_lib.rglob("*.so*"))
 
+    usr_bin = data_root / "usr" / "bin"
+    has_usr_bin_elf = usr_bin.is_dir() and any(
+        p.is_file() and not p.is_symlink() and is_elf_file(p) for p in usr_bin.iterdir()
+    )
+
     # Layout 1: /opt/<AppDir> (Discord, Chrome, Slack, Cursor, etc.)
+    # Only unwrap if opt/<AppDir> actually contains a real executable and usr/bin doesn't hold the main binary.
     opt_dir = data_root / "opt"
-    if opt_dir.is_dir() and not has_usr_libs:
+    if opt_dir.is_dir() and not has_usr_libs and not has_usr_bin_elf:
         opt_entries = [p for p in opt_dir.iterdir() if p.is_dir()]
         if len(opt_entries) == 1:
-            return opt_entries[0]
+            cand_execs = _find_executables(opt_entries[0], opt_entries[0].name, max_depth=3)
+            if cand_execs:
+                return opt_entries[0]
 
     # Layout 2: /usr/share/<app> self-contained bundle (VS Code, Electron apps)
     usr_share = data_root / "usr" / "share"
-    if usr_share.is_dir() and not has_usr_libs and not opt_dir.is_dir():
+    if usr_share.is_dir() and not has_usr_libs and not has_usr_bin_elf and not opt_dir.is_dir():
         app_dirs = [
             p for p in usr_share.iterdir()
             if p.is_dir() and p.name not in ("applications", "icons", "pixmaps", "doc", "man", "mime", "appdata", "metainfo", "bash-completion", "zsh", "fish", "lintian", "menu")
         ]
         if len(app_dirs) == 1:
-            # Only unwrap if this dir actually contains an ELF executable
             cand_execs = _find_executables(app_dirs[0], app_dirs[0].name, max_depth=3)
             if cand_execs:
                 return app_dirs[0]
@@ -1274,7 +1289,7 @@ def inspect_package(
         icons = _find_icons(content_root, suggested_slug, desktop_meta.icon_hint)
         if asar_extracted:
             asar_ranked = find_icons_in_dir(asar_icons_dir, slug_hint=suggested_slug, icon_hint=desktop_meta.icon_hint)
-            # Store paths relative to content_root (using ../_asar_icons/... or copying into staging)
+            asar_rels: list[str] = []
             for rel in asar_ranked:
                 full = asar_icons_dir / rel
                 try:
@@ -1282,7 +1297,13 @@ def inspect_package(
                 except ValueError:
                     rel_to_root = str(full)
                 if rel_to_root not in icons:
-                    icons.append(rel_to_root)
+                    asar_rels.append(rel_to_root)
+            # Prefer high-res PNG/SVG from app.asar over Windows .ico/.xpm files on disk
+            has_good_disk_icon = any(p.lower().endswith((".svg", ".png")) for p in icons)
+            if not has_good_disk_icon:
+                icons = asar_rels + icons
+            else:
+                icons.extend(asar_rels)
         selected_icon = icons[0] if icons else None
 
         warnings: list[str] = []

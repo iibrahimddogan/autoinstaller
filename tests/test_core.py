@@ -448,6 +448,80 @@ class TestAutoInstallerCore(unittest.TestCase):
         finally:
             cleanup_inspection(insp)
 
+    def test_deb_with_opt_symlink_and_usr_bin_elf(self) -> None:
+        """Reproduce OpenCode .deb layout: opt/OpenCode only has a symlink while real ELF is in usr/bin/."""
+        import io
+
+        def _ar_entry(name: str, payload: bytes) -> bytes:
+            header = f"{name:<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(payload):<10}`\n".encode("ascii")
+            pad = b"\n" if len(payload) % 2 == 1 else b""
+            return header + payload + pad
+
+        control_buf = io.BytesIO()
+        control_txt = b"Package: opencode\nVersion: 1.0.0\nDescription: OpenCode Desktop\n"
+        with tarfile.open(fileobj=control_buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("./control")
+            ti.size = len(control_txt)
+            tf.addfile(ti, io.BytesIO(control_txt))
+
+        data_buf = io.BytesIO()
+        with tarfile.open(fileobj=data_buf, mode="w:xz") as tf:
+            # Fake ELF binary in usr/bin/opencode
+            elf_bytes = b"\x7fELF" + b"\x00" * 64
+            ti_bin = tarfile.TarInfo("./usr/bin/opencode")
+            ti_bin.size = len(elf_bytes)
+            ti_bin.mode = 0o755
+            tf.addfile(ti_bin, io.BytesIO(elf_bytes))
+
+            # opt/OpenCode only has a symlink to /usr/bin/opencode
+            ti_sym = tarfile.TarInfo("./opt/OpenCode/ai.opencode")
+            ti_sym.type = tarfile.SYMTYPE
+            ti_sym.linkname = "/usr/bin/opencode"
+            tf.addfile(ti_sym)
+
+            # Sidecar binary in usr/share/opencode/
+            ti_side = tarfile.TarInfo("./usr/share/opencode/opencode-cli")
+            ti_side.size = len(elf_bytes)
+            ti_side.mode = 0o755
+            tf.addfile(ti_side, io.BytesIO(elf_bytes))
+
+            # Hidden NoDisplay=true desktop file + real visible desktop file with StartupWMClass
+            hidden_desk = b"[Desktop Entry]\nName=OpenCode\nExec=/usr/bin/opencode %u\nNoDisplay=true\n"
+            ti_d1 = tarfile.TarInfo("./usr/share/applications/opencode-desktop.desktop")
+            ti_d1.size = len(hidden_desk)
+            tf.addfile(ti_d1, io.BytesIO(hidden_desk))
+
+            real_desk = (
+                b"[Desktop Entry]\nName=OpenCode\nExec=/usr/bin/opencode %u\n"
+                b"Icon=opencode\nStartupWMClass=ai.opencode.desktop\nCategories=Development;\n"
+            )
+            ti_d2 = tarfile.TarInfo("./usr/share/applications/ai.opencode.desktop.desktop")
+            ti_d2.size = len(real_desk)
+            tf.addfile(ti_d2, io.BytesIO(real_desk))
+
+            png_bytes = make_fake_png_header(512, 512)
+            ti_ico = tarfile.TarInfo("./usr/share/icons/hicolor/512x512/apps/opencode.png")
+            ti_ico.size = len(png_bytes)
+            tf.addfile(ti_ico, io.BytesIO(png_bytes))
+
+        deb_path = self.tmp / "opencode-desktop-linux-amd64.deb"
+        deb_path.write_bytes(
+            b"!<arch>\n"
+            + _ar_entry("debian-binary", b"2.0\n")
+            + _ar_entry("control.tar.gz", control_buf.getvalue())
+            + _ar_entry("data.tar.xz", data_buf.getvalue())
+        )
+
+        insp = inspect_package(deb_path)
+        try:
+            self.assertEqual(insp.selected_executable, "usr/bin/opencode")
+            self.assertEqual(insp.desktop_meta.startup_wm_class, "ai.opencode.desktop")
+            self.assertEqual(insp.suggested_name, "OpenCode")
+            self.assertEqual(insp.suggested_slug, "opencode")
+            self.assertIsNotNone(insp.selected_icon)
+        finally:
+            cleanup_inspection(insp)
+
 
 if __name__ == "__main__":
     unittest.main()
